@@ -25,28 +25,32 @@ MM_X, MM_Y = 7.7, 2.83             # LED spacing within a row / between rows
 W, H = 270, 176                    # canvas size in mm, one canvas pixel per mm
 
 def led_row_start(r):
-    return 0 if r <= 11 else (r + 1) // 2 - 5
+    return 0 if r <= 11 else r // 2 - 5
 
 def led_row_length(r):
     return 34 if r <= 11 else 39 - r // 2
 
-LEDS = [(r, i, led_row_start(r) + i - 0.5 * (r % 2))
+LEDS = [(r, i, led_row_start(r) + i + 0.5 * (r % 2))
         for r in range(LED_ROWS) for i in range(led_row_length(r))]
 
 def diagonal_pixel(r, i):
     x0, y0 = ((r + 1) // 2, 5 - r // 2) if r <= 11 else (r - 5, 0)
     return x0 + i, DIAG_SIZE[1] - 1 - y0 - i
 
-# asusctl's row 0 is at the bottom when seen from outside
-CENTERS = [((x + 1) * MM_X, (LED_ROWS - r) * MM_Y) for r, _, x in LEDS]
+# asusctl's row 0 is at the top when seen from outside
+CENTERS = [((x + 1) * MM_X, (r + 1) * MM_Y) for r, _, x in LEDS]
 PIXELS = [diagonal_pixel(r, i) for r, i, _ in LEDS]
 
 # Averages roughly one LED's footprint (5mm wide, 3mm tall; applied twice) before sampling
 FOOTPRINT = ImageFilter.Kernel((5, 5), [0] * 5 + [1] * 15 + [0] * 5, scale=15)
 
 def visible_left(y):
-    """Leftmost canvas x that has LEDs at height y (the lid's top-left corner is cut off)."""
-    return 15 + max(0.0, 138 - y) * 1.36
+    """Leftmost canvas x that has LEDs at height y (the lid's bottom-left corner is cut off)."""
+    return 15 + max(0.0, y - 36) * 1.36
+
+def visible_bottom(x):
+    """Lowest canvas y that has LEDs at horizontal position x."""
+    return min(float(H), 36 + max(0.0, x - 15) / 1.36)
 
 def to_native(canvas):
     soft = canvas.filter(FOOTPRINT).filter(FOOTPRINT)
@@ -127,8 +131,7 @@ def draw_stars(d, stars, t, n):
         d.ellipse(box(x, y, 2.5, 1.5), fill=int(level))
 
 # ---- Wizard vs Dragon --------------------------------------------------------------------
-# This scene is drawn upside down: it is laid out for the lid turned 180 degrees (cut corner at
-# the bottom right) and rotated back before sampling.
+# Laid out with the cut corner at the bottom right, then mirrored horizontally before sampling.
 WIZ_X, GROUND = 36, 171
 
 def draw_wizard(d, t, n, raise_amount, orb_radius, orb_level):
@@ -233,7 +236,7 @@ def draw_dragon(d, x, y, flap, jaw, tail_phase, rear=0.0):
 def wizard_vs_dragon():
     n = 170
     rng = random.Random(7)
-    stars = [(W - x, H - y, *rest) for x, y, *rest in twinkling_stars(rng, 22, n)]
+    stars = [(W - x, y, *rest) for x, y, *rest in twinkling_stars(rng, 22, n)]
     stars = [st for st in stars if st[1] < 150]
     shield_center, shield_radius = (WIZ_X + 4, GROUND - 36), 36
     fire, sparks, smoke = [], [], []
@@ -338,7 +341,7 @@ def wizard_vs_dragon():
                 d.ellipse(box(*mouth, 3 + 3 * glow), fill=int(120 + 135 * glow))
 
         frames.append(img)
-    return [f.transpose(Image.Transpose.ROTATE_180) for f in wizard_vs_dragon_finale(frames, n)]
+    return [f.transpose(Image.Transpose.FLIP_LEFT_RIGHT) for f in wizard_vs_dragon_finale(frames, n)]
 
 def wizard_vs_dragon_finale(frames, n):
     """A victory firework over the empty sky after the dragon has fled."""
@@ -373,7 +376,7 @@ def wizard_vs_dragon_finale(frames, n):
 def hyperspace():
     n = 60
     rng = random.Random(3)
-    cx, cy = 172, 98
+    cx, cy = 172, 78
     stars = [(rng.uniform(0, TAU), rng.random(), rng.choice((1, 1, 2))) for _ in range(150)]
     frames = []
     for t in range(n):
@@ -422,6 +425,8 @@ def inferno():
     n, overlap, top = 100, 16, 34
     rng = random.Random(9)
     cols, rows = 70, 62
+    col_bottom = [min(rows - 1, round(visible_bottom((x + 0.5) * W / cols) / H * (rows - 1)))
+                  for x in range(cols)]
     heat = [[0] * cols for _ in range(rows)]
     frames = []
     for t in range(80 + n + overlap):
@@ -434,7 +439,10 @@ def inferno():
                 row[(x + rng.randrange(3) - 1) % cols] = max(0, below[x] - rng.choice((0, 1, 1, 1, 2)))
         if t < 80:
             continue
-        data = bytes(int(255 * (h / top) ** 1.7) for y in reversed(range(rows)) for h in heat[y])
+        data = bytes(
+            int(255 * (heat[col_bottom[x] - y][x] / top) ** 1.7) if y <= col_bottom[x] else 0
+            for y in range(rows) for x in range(cols)
+        )
         small = Image.frombytes("L", (cols, rows), data)
         frames.append(small.resize((W, H), Image.Resampling.BILINEAR))
     return loop_crossfade(frames, overlap)
@@ -460,12 +468,13 @@ def thunderstorm():
             y = ((phase + laps * t / n) % 1) * (H + 20) - 10
             px = (x - y * 0.35) % (W + 60) - 30
             d.line([(px, y), (px + 3.5, y - 10)], fill=level, width=2)
-            if y > H - 6:
-                d.ellipse(box(px, H - 2, 4, 1.5), fill=level // 2)
+            bot = visible_bottom(px)
+            if bot - 6 < y <= bot:
+                d.ellipse(box(px, bot - 2, 4, 1.5), fill=level // 2)
         if t in strikes:
             bolt_rng = random.Random(strikes[t] * 100 + t)
-            top = (bolt_rng.uniform(215, 255), 0) if strikes[t] == 0 else (245, 0)
-            end = (150, H) if strikes[t] == 0 else (185, H)
+            top = (bolt_rng.uniform(155, 205), 0) if strikes[t] == 0 else (235, 0)
+            end = (210, H) if strikes[t] == 0 else (245, H)
             pts = bolt_points(bolt_rng, top, end, 40, 6)
             draw_bolt(d, pts)
             for _ in range(3):
@@ -483,13 +492,16 @@ def draw_saucer(d, x, y, light):
 def space_battle():
     n = 180
     rng = random.Random(21)
-    ship_y = 164
-    slots = [(150, 42), (190, 30), (228, 30), (176, 78), (218, 64), (252, 52), (130, 104)]
-    order = [6, 3, 0, 4, 1, 5, 2]
+    slots = [(118, 22), (160, 22), (204, 22), (246, 22), (148, 56), (194, 60), (238, 60)]
+    order = [4, 0, 5, 1, 6, 2, 3]
     shots = {k: 14 + 20 * j for j, k in enumerate(order)}
     stars = [(rng.uniform(0, W), rng.uniform(0, H), rng.choice((1, 2))) for _ in range(30)]
     explosions = []
     frames = []
+
+    def ship_y_at(x):
+        return min(162.0, visible_bottom(x) - 16)
+
     for t in range(n):
         img, d = new_canvas()
         for x, y, k in stars:
@@ -502,22 +514,24 @@ def space_battle():
 
         # Ship glides under its next target, then back to the centre for the new wave
         targets = [(shots[k] - 14, shots[k] - 3, enemy_pos(k, shots[k])[0]) for k in order]
-        ship_x = 135.0
-        prev = 135.0
+        ship_x = 185.0
+        prev = 185.0
         for start, end, tx in targets:
             if t >= start:
                 ship_x = lerp(prev, tx, ease((t - start) / (end - start)))
             prev = tx
         if t >= 158:
-            ship_x = lerp(prev, 135.0, ease((t - 158) / 16))
+            ship_x = lerp(prev, 185.0, ease((t - 158) / 16))
+        ship_y = ship_y_at(ship_x)
 
         for k, (sx, sy) in enumerate(slots):
             shot = shots[k]
-            bullet_y = ship_y - 14 - 9 * (t - shot)
+            bx = enemy_pos(k, shot)[0]
+            fire_y = ship_y_at(bx)
+            bullet_y = fire_y - 14 - 9 * (t - shot)
             ex, ey = enemy_pos(k)
-            hit_t = shot + int((ship_y - 14 - ey) / 9) + 1
+            hit_t = shot + int((fire_y - 14 - ey) / 9) + 1
             if shot <= t < hit_t:
-                bx = enemy_pos(k, shot)[0]
                 d.line([(bx, bullet_y), (bx, bullet_y + 8)], fill=255, width=3)
             if t == hit_t:
                 for _ in range(16):
@@ -547,8 +561,8 @@ def space_battle():
 
 def heartbeat():
     n = 80
-    baseline = 150
-    beats = (95, 230)
+    baseline = 74
+    beats = (116, 226)
 
     def trace(x):
         y = baseline
@@ -556,8 +570,8 @@ def heartbeat():
             u = x - c
             y -= 6 * math.exp(-((u + 24) / 6) ** 2)          # P wave
             y += 7 * math.exp(-((u + 5) / 2) ** 2)           # Q
-            y -= 58 * math.exp(-(u / 2.4) ** 2)              # R spike
-            y += 16 * math.exp(-((u - 5) / 2.2) ** 2)        # S
+            y -= 54 * math.exp(-(u / 2.4) ** 2)              # R spike
+            y += 14 * math.exp(-((u - 5) / 2.2) ** 2)        # S
             y -= 11 * math.exp(-((u - 26) / 7) ** 2)         # T wave
         return y
 
@@ -575,7 +589,7 @@ def heartbeat():
         d.ellipse(box(head, hy, 4), fill=255)
         since = min(((head - c) % W) / (W / n) for c in beats)
         scale = 1 + 0.35 * math.exp(-since / 4)
-        draw_heart(d, 228, 34, 13 * scale, int(150 + 105 * math.exp(-since / 5)))
+        draw_heart(d, 224, 134, 13 * scale, int(150 + 105 * math.exp(-since / 5)))
         frames.append(img)
     return frames
 
@@ -632,11 +646,13 @@ def equalizer():
     rng = random.Random(23)
     voices = [[(rng.choice((1, 2, 3, 4, 6)), rng.uniform(0, TAU), rng.uniform(0.3, 1)) for _ in range(3)]
               for _ in range(bars)]
+    floors = [visible_bottom(3 + b * pitch + bar_w / 2) for b in range(bars)]
 
     def height(b, t):
         v = sum(amp * cycle(t, n, k, ph) for k, ph, amp in voices[b]) / 3
         beat = math.exp(-((t % 12) / 3)) * (1 - b / bars)
-        return 12 + 150 * min(1.0, max(0.0, 0.35 + 0.6 * v + 0.35 * beat)) * (0.55 + 0.45 * b / bars)
+        avail = max(14.0, floors[b] - 6)
+        return 6 + (avail - 6) * min(1.0, max(0.0, 0.35 + 0.6 * v + 0.35 * beat))
 
     heights = [[height(b, t) for t in range(n)] for b in range(bars)]
     frames = []
@@ -644,12 +660,13 @@ def equalizer():
         img, d = new_canvas()
         for b in range(bars):
             x = 3 + b * pitch
+            floor = floors[b]
             h = heights[b][t]
             peak = max(heights[b][(t - s) % n] - 0.35 * s * s for s in range(30))
-            d.rectangle((x, H - h, x + bar_w, H), fill=200)
-            d.rectangle((x, H - peak - 4, x + bar_w, H - peak - 1), fill=255)
+            d.rectangle((x, floor - h, x + bar_w, floor), fill=200)
+            d.rectangle((x, floor - peak - 4, x + bar_w, floor - peak - 1), fill=255)
         for r in range(0, LED_ROWS, 3):       # dark gaps split bars into segments
-            y = (LED_ROWS - r) * MM_Y
+            y = (r + 1) * MM_Y
             d.line([(0, y), (W, y)], fill=0, width=2)
         frames.append(img)
     return frames
@@ -792,7 +809,7 @@ def paste_figure(img, draw, visible, border=7):
 
 def praise_the_sun():
     """Solaire is summoned in, praises the sun, rests at the bonfire, and resting sends him home.
-    Laid out for the lid turned 180 degrees (cut corner bottom right), then rotated back."""
+    Laid out with the cut corner at the bottom right, then mirrored horizontally."""
     n = 240
     rng = random.Random(31)
     solaire_x, g = 52, 171
@@ -851,12 +868,13 @@ def praise_the_sun():
             paste_figure(img, lambda ld: draw_solaire(ld, solaire_x, g, praise,
                                                       1.5 * cycle(t, n, 6), shake, sit), visible)
         draw_particles(d, sparks)
-        frames.append(img.transpose(Image.Transpose.ROTATE_180))
+        frames.append(img.transpose(Image.Transpose.FLIP_LEFT_RIGHT))
     return frames
 
 def draw_z(d, x, y, size, level):
+    """Drawn horizontally mirrored because the scene is flipped left-to-right before sampling."""
     s = size / 2
-    d.line([(x - s, y - s), (x + s, y - s), (x - s, y + s), (x + s, y + s)], fill=int(level), width=3)
+    d.line([(x + s, y - s), (x - s, y - s), (x + s, y + s), (x - s, y + s)], fill=int(level), width=3)
 
 def draw_siegmeyer(d, x, g, nod, look, breath, lift=0.0):
     """Siegmeyer of Catarina sitting cross-legged, one hand on his planted zweihander. nod 1 is
@@ -912,7 +930,7 @@ def draw_siegmeyer(d, x, g, nod, look, breath, lift=0.0):
 
 def siegmeyer_napping():
     """He snores, is startled awake, looks around, and slowly nods off again by his bonfire.
-    Laid out for the lid turned 180 degrees (cut corner bottom right), then rotated back."""
+    Laid out with the cut corner at the bottom right, then mirrored horizontally."""
     n = 200
     rng = random.Random(8)
     x, g = 70, 150                        # on a low step, so the cut corner leaves room for his sword
@@ -975,7 +993,7 @@ def siegmeyer_napping():
             zx = (1 - k) ** 2 * (x + 12) + 2 * k * (1 - k) * (x + 20) + k ** 2 * (x + 155)
             zy = (1 - k) ** 2 * (g - 96) + 2 * k * (1 - k) * (g - 160) + k ** 2 * (g - 120)
             draw_z(d, zx + 4 * math.sin(age * 0.2), zy, 8 + 22 * k, 235 * fade)
-        frames.append(img.transpose(Image.Transpose.ROTATE_180))
+        frames.append(img.transpose(Image.Transpose.FLIP_LEFT_RIGHT))
     return frames
 
 SCENES = {

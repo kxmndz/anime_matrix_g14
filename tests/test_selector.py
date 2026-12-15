@@ -48,6 +48,38 @@ class Geometry(unittest.TestCase):
         img = lid.LidRenderer().render(bytes([255]) * len(lid.LEDS))
         self.assertEqual(img.size, lid.LidRenderer().size)
 
+    def test_lid_render_orientation_matches_physical_lid(self):
+        # On the real GA402 lid seen from outside, row 0 is at the top (full width) and the
+        # diagonal cut is at the bottom-left corner.
+        renderer = lid.LidRenderer()
+        all_on = renderer.render(bytes([255]) * len(lid.LEDS))
+        w, h = all_on.size
+        self.assertGreater(all_on.crop((0, 0, w // 4, h // 4)).getbbox()[2], 0)
+        self.assertIsNone(all_on.crop((0, h * 3 // 4, w // 4, h)).getbbox())
+
+        row0_only = bytes(255 if r == 0 else 0 for r, _, _ in lid.LEDS)
+        img = renderer.render(row0_only)
+        # Brightest pixels (above OFF_LEVEL) must be in the top half, not the bottom
+        top_max = img.crop((0, 0, w, h // 2)).getextrema()[1]
+        bot_max = img.crop((0, h // 2, w, h)).getextrema()[1]
+        self.assertGreater(top_max, renderer.OFF_LEVEL)
+        self.assertLessEqual(bot_max, renderer.OFF_LEVEL)
+
+    def test_rows_align_across_row_11_boundary(self):
+        # Every even row ends at x=33.0, every odd row at x=33.5 (straight right edge),
+        # and a vertical column in a native 74x39 image forms a straight diagonal across rows 0..60.
+        by_row = {}
+        for r, i, x in lid.LEDS:
+            by_row.setdefault(r, []).append((i, x))
+        for r, entries in by_row.items():
+            self.assertEqual(entries[-1][1], 33.5 if r % 2 else 33.0, f"row {r} right edge")
+
+        # Pixels with constant diagonal x=12 should step by exactly -0.5 per row
+        xs = [(r, x) for r, i, x in lid.LEDS if lid.diagonal_pixel(r, i)[0] == 12]
+        for (r0, x0), (r1, x1) in zip(xs, xs[1:]):
+            self.assertEqual(r1, r0 + 1)
+            self.assertEqual(x1 - x0, -0.5, f"row {r0}->{r1}")
+
     def test_originals_are_native_size(self):
         gifs = [f for f in os.listdir(config.ORIGINALS_DIR) if f.endswith(".gif")]
         self.assertTrue(gifs)

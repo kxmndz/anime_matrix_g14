@@ -3,7 +3,7 @@
 Geometry and sampling follow asusctl 6.3.8 (rog-anime/src/image.rs and diagonal.rs,
 MPL-2.0), so the preview shows what asusctl actually sends to each LED. No GTK in here.
 """
-from PIL import Image, ImageChops, ImageDraw, ImageOps
+from PIL import Image, ImageChops, ImageDraw
 
 LED_ROWS = 61                      # physical rows, top to bottom
 DIAG_HEIGHT = 39                   # pixel-gif reads a 74x39 diagonal grid on this lid
@@ -12,15 +12,15 @@ CM_PER_LED_X, CM_PER_LED_Y = 0.77, 0.283   # LED spacing within a row / between 
 
 def led_row_start(r):
     """First LED's x position; rows below 11 start further right (diagonal bottom-left cut)."""
-    return 0 if r <= 11 else (r + 1) // 2 - 5
+    return 0 if r <= 11 else r // 2 - 5
 
 
 def led_row_length(r):
     return 34 if r <= 11 else 39 - r // 2
 
 
-# Every LED as (row, index in row, x position); odd rows sit half an LED to the left
-LEDS = [(r, i, led_row_start(r) + i - 0.5 * (r % 2))
+# Every LED as (row, index in row, x position); odd rows sit half an LED to the right
+LEDS = [(r, i, led_row_start(r) + i + 0.5 * (r % 2))
         for r in range(LED_ROWS) for i in range(led_row_length(r))]
 
 
@@ -99,30 +99,26 @@ class LidRenderer:
 
     def __init__(self):
         cw, rh, ss = self.CELL_W, self.ROW_H, self.SUPERSAMPLE
-        self.size = (35 * cw, (LED_ROWS + 1) * rh)
+        self.size = (34 * cw + cw // 2, (LED_ROWS + 1) * rh)
         self.lut = bytes(self.OFF_LEVEL + v * (255 - self.OFF_LEVEL) // 255 for v in range(256))
         self.parities = []
         for p in (0, 1):
-            ncols, nrows = (34, 31) if p == 0 else (35, 30)
+            ncols, nrows = 34, (31 if p == 0 else 30)
             index = [-1] * (ncols * nrows)   # grid cell -> LED number
             mask = Image.new("L", (self.size[0] * ss, self.size[1] * ss), 0)
             draw = ImageDraw.Draw(mask)
             for n, (r, i, x) in enumerate(LEDS):
                 if r % 2 != p:
                     continue
-                index[(r // 2) * ncols + int(x + 0.5 * p)] = n
-                cx, cy, rad = (x + 1) * cw * ss, (r + 1) * rh * ss, self.DOT_RADIUS * ss
+                index[(r // 2) * ncols + int(x)] = n
+                cx, cy, rad = (x + 0.5) * cw * ss, (r + 1) * rh * ss, self.DOT_RADIUS * ss
                 draw.ellipse((cx - rad, cy - rad, cx + rad, cy + rad), fill=255)
             mask = mask.resize(self.size, Image.Resampling.BOX)
-            offset = (cw // 2, 0) if p == 0 else (0, rh)
+            offset = (0, 0) if p == 0 else (cw // 2, rh)
             self.parities.append((ncols, nrows, index, mask, offset))
 
     def render(self, levels):
-        """Greyscale PIL image of the lid, as seen from outside, for one frame of per-LED levels.
-
-        asusctl numbers rows from the inside of the lid, so the result is flipped top to
-        bottom; that is the orientation in which ASUS's stock text animations read correctly.
-        """
+        """Greyscale PIL image of the lid, as seen from outside, for one frame of per-LED levels."""
         lut = self.lut
         layers = []
         for ncols, nrows, index, mask, offset in self.parities:
@@ -132,4 +128,4 @@ class LidRenderer:
             canvas = Image.new("L", self.size, 0)
             canvas.paste(big, offset)
             layers.append(ImageChops.multiply(canvas, mask))
-        return ImageOps.flip(ImageChops.lighter(*layers))
+        return ImageChops.lighter(*layers)
